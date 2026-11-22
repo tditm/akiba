@@ -54,7 +54,7 @@ class PossibleFiftyMoveChecker(BaseChecker):
             move_counter += 1
 
             # Alert when we reach threshold moves without irreversible move
-            if (move_counter - last_irreversible_move) >= threshold and last_irreversible_move > 0:
+            if (move_counter - last_irreversible_move) >= threshold * 2 and last_irreversible_move > 0:
                 reminder_key = f"{gid}:45move:{last_irreversible_move}"
                 if reminder_key not in self.shown_reminders:
                     self.shown_reminders.add(reminder_key)

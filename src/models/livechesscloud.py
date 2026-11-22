@@ -299,8 +299,17 @@ class LiveChessCloudSource:
     def is_valid(self) -> bool:
         return bool(self.tournament_id)
     
-    def get_filename(self) -> str:
-        """Generate filename including round number for separate PGN files per round."""
+    def get_filename(self, source_index: int = None) -> str:
+        """Generate filename using source index for consistency with other sources.
+        
+        Args:
+            source_index: Index of this source in the sources list. If provided,
+                         generates filename like 'livechess0.pgn', 'livechess1.pgn'.
+                         If None, falls back to old format for backward compatibility.
+        """
+        if source_index is not None:
+            return f"livechess{source_index}.pgn"
+        # Fallback for backward compatibility
         if self.round_num and self.round_num > 0:
             return f"livechess_{self.tournament_id[:8]}_r{self.round_num}.pgn"
         else:

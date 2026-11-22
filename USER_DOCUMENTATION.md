@@ -1,5 +1,5 @@
 # Akiba – Chess Arbiter Monitoring System
-## User Documentation (Version 1.1)
+## User Documentation (Version 1.2)
 
 ---
 
@@ -48,6 +48,44 @@ The application supports **three types of sources** that can be added in the "Ad
 - Each round is saved to a separate PGN file
 
 **LIVE Summary:** All sources are monitored every 4 seconds - Web URL and LiveChessCloud re-download data, Local File checks if the size has changed.
+
+---
+
+## Range Filters
+
+The **Range Filter** feature allows you to select specific rounds/boards from each PGN source before combining them into the monitoring system. This is useful when you only want to monitor a subset of games from a tournament.
+
+### How to Configure Range Filters
+
+1. Click **"Add Sources"** button
+2. Add your PGN sources (Web URL, Local File, or LiveChessCloud)
+3. Click **"Apply"** to load source information
+4. Click **"Filters"** button to open the range filter dialog
+5. For each source:
+   - Check **"Enable range filter for this source"** to activate filtering
+   - Set **Min Round/Board** and **Max Round/Board** ranges
+   - Leave filter **disabled** to include ALL games from that source
+6. Click **OK** to save
+
+### Important Behavior
+
+- **Filters are disabled by default**: When you open the Sources dialog, all filters start disabled. You must explicitly enable them.
+- **No Filters = All Games**: If you don't open the "Filters" dialog and just click OK, ALL games from ALL sources will be included (no filtering applied).
+- **Per-Source Filtering**: Each source can have its own independent range filter. This is useful when different sources have different round ranges.
+
+### Example Use Case
+
+You have 3 sources:
+- Source 1: Local file with rounds 7.1 - 7.80 (you want only 7.1 - 7.10)
+- Source 2: Web URL with rounds 4.1 - 4.40 (you want all games)
+- Source 3: LiveChessCloud with round 1.1 - 1.18 (you want only 1.1 - 1.10)
+
+Configure filters:
+- Source 1: Enable filter, Min=7.1, Max=7.10
+- Source 2: Leave filter **disabled** (includes all 40 games)
+- Source 3: Enable filter, Min=1.1, Max=1.10
+
+Result: Only games within the specified ranges from each source will be monitored.
 
 ---
 
@@ -151,6 +189,20 @@ The ACK system allows you to mark claims or reminders as "resolved" once you've 
 1. When a claim or reminder is triggered, it appears in the claims table
 2. After resolving the situation, you can mark it as **ACK** (acknowledged) ✅, using the right mouse button
 3. Resolved (ACK) ✅ claims and reminders can be deleted from the claims table using the **"Clear Resolved (Claims)"** button
+
+### Multi-Row Selection for Bulk Acknowledge
+
+You can acknowledge multiple claims or reminders at once:
+
+**Using Mouse:**
+1. Click on a row to select it
+2. Hold **Shift** and click another row to select a range of rows
+3. Hold **Ctrl** (or **Cmd** on Mac) to add individual rows to your selection
+4. Right-click on any selected row
+5. Choose **"Acknowledge X selected rows"** from the context menu
+6. All selected entries will be marked with ✅
+
+This feature is especially useful when you need to clear multiple resolved claims quickly during a tournament.
 
 ---
 
@@ -256,7 +308,7 @@ Data files are stored in `%APPDATA%\Akiba\` directory.
 
 The Akiba application sends anonymous data to Google Sheets for usage statistics. Each time you click the "Start" button, one entry is sent containing:
 - **Device ID** - unique anonymous hash (cannot be linked to you)
-- **Application version** - e.g., "1.1"  
+- **Application version** - e.g., "1.2"
 - **Operating system** - e.g., "Windows 11"
 
 Data is collected solely for statistical purposes (how many people use the program, which versions). We do NOT collect any personal data or information about chess games.

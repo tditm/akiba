@@ -1,5 +1,5 @@
 # Akiba – Chess Arbiter Monitoring System
-## Dokumentacja Użytkownika (Wersja 1.1)
+## Dokumentacja Użytkownika (Wersja 1.2)
 
 ---
 
@@ -48,6 +48,44 @@ Aplikacja obsługuje **trzy typy źródeł**, które można dodać w oknie dialo
 - Każda runda jest zapisywana do osobnego pliku PGN
 
 **Podsumowanie LIVE:** Wszystkie źródła są monitorowane co 4 sekundy - Web URL i LiveChessCloud ponownie pobierają dane, Local File sprawdza czy rozmiar się zmienił.
+
+---
+
+## Filtry Zakresu Szachownic
+
+Funkcja **Filtrów Zakresu** pozwala wybrać konkretne rundy/stoły z każdego źródła PGN przed połączeniem ich do systemu monitorowania. Jest to przydatne gdy chcesz monitorować tylko podzbiór gier z turnieju.
+
+### Jak Skonfigurować Filtry Zakresu
+
+1. Kliknij przycisk **"Add Sources"** (Dodaj Źródła)
+2. Dodaj swoje źródła PGN (Web URL, Local File lub LiveChessCloud)
+3. Kliknij **"Apply"** aby załadować informacje o źródłach
+4. Kliknij przycisk **"Filters"** aby otworzyć okno filtrów zakresu
+5. Dla każdego źródła:
+   - Zaznacz **"Enable range filter for this source"** aby aktywować filtrowanie
+   - Ustaw zakresy **Min Round/Board** i **Max Round/Board**
+   - Pozostaw filtr **wyłączony** aby uwzględnić WSZYSTKIE gry z tego źródła
+6. Kliknij **OK** aby zapisać
+
+### Ważne Zachowanie
+
+- **Filtry są domyślnie wyłączone**: Gdy otwierasz okno Sources, wszystkie filtry zaczynają jako wyłączone. Musisz je świadomie włączyć.
+- **Brak Filtrów = Wszystkie Gry**: Jeśli nie otworzysz okna "Filters" i klikniesz tylko OK, WSZYSTKIE gry ze WSZYSTKICH źródeł zostaną uwzględnione (brak filtrowania).
+- **Filtrowanie per Źródło**: Każde źródło może mieć swój własny niezależny filtr zakresu. Jest to przydatne gdy różne źródła mają różne zakresy rund.
+
+### Przykład Użycia
+
+Masz 3 źródła:
+- Źródło 1: Plik lokalny z rundami 7.1 - 7.80 (chcesz tylko 7.1 - 7.10)
+- Źródło 2: Web URL z rundami 4.1 - 4.40 (chcesz wszystkie gry)
+- Źródło 3: LiveChessCloud z rundą 1.1 - 1.18 (chcesz tylko 1.1 - 1.10)
+
+Skonfiguruj filtry:
+- Źródło 1: Włącz filtr, Min=7.1, Max=7.10
+- Źródło 2: Pozostaw filtr **wyłączony** (uwzględnia wszystkie 40 gier)
+- Źródło 3: Włącz filtr, Min=1.1, Max=1.10
+
+Wynik: Tylko gry w określonych zakresach z każdego źródła będą monitorowane.
 
 ---
 
@@ -151,6 +189,20 @@ System ACK pozwala oznaczyć claims lub reminders jako "rozwiązane" po ich obs�
 1. Gdy claim lub reminder jest wyzwolony, pojawia się w tabeli claims
 2. Po rozwiązaniu sytuacji możesz oznaczyć go jako **ACK** (acknowledged) ✅, używając prawego przycisku myszy
 3. Rozwiązane (ACK) ✅ claims i reminders mogą być usunięte z tabeli claims za pomocą przycisku **"Clear Resolved (Claims)"**
+
+### Wielokrotne Zaznaczenie do Masowego ACK
+
+Możesz potwierdzić wiele roszczeń lub przypomnień jednocześnie:
+
+**Używając myszy:**
+1. Kliknij na wiersz aby go zaznaczyć
+2. Przytrzymaj **Shift** i kliknij inny wiersz aby zaznaczyć zakres wierszy
+3. Przytrzymaj **Ctrl** aby dodać pojedyncze wiersze do zaznaczenia
+4. Kliknij prawym przyciskiem myszy na dowolny zaznaczony wiersz
+5. Wybierz **"Acknowledge X selected rows"** z menu kontekstowego
+6. Wszystkie zaznaczone wpisy zostaną oznaczone ✅
+
+Ta funkcja jest szczególnie przydatna gdy musisz szybko usunąć wiele rozwiązanych roszczeń podczas turnieju.
 
 ---
 
@@ -256,7 +308,7 @@ Pliki danych są przechowywane w katalogu `%APPDATA%\Akiba\`.
 
 Aplikacja Akiba wysyła anonimowe dane do Google Sheets w celu statystyk użytkowania. Każde kliknięcie przycisku "Start" wysyła jeden wpis zawierający:
 - **Device ID** - unikalny, anonimowy hash (nie można powiązać z Tobą)
-- **Wersja aplikacji** - np. "1.1"  
+- **Wersja aplikacji** - np. "1.2"
 - **System operacyjny** - np. "Windows 11"
 
 Dane są zbierane wyłącznie w celach statystycznych (ile osób używa programu, które wersje). NIE zbieramy żadnych danych osobowych ani informacji o partiach szachowych.

@@ -3,7 +3,7 @@ import os
 import sys
 from datetime import datetime
 from threading import Event, Thread, Lock
-from typing import List, Dict
+from typing import List, Dict, Any
 
 from PyQt6.QtCore import Qt, QThreadPool
 from PyQt6.QtWidgets import QApplication
@@ -137,10 +137,45 @@ class ChessClaimController(QApplication):
         app_path = get_appdata_path()
         os.makedirs(app_path, exist_ok=True)
 
+        # Clear all data from previous sessions - ensures clean state on startup
+        self._clear_all_data()
+
         self.view.set_gui()
         self.load_options()  # Load saved reminder settings
         self.apply_options_to_view()  # Apply loaded settings to view checkboxes
         self.view.show()
+
+    def _clear_all_data(self) -> None:
+        """
+        Clear all data from previous sessions - ensures clean state on startup.
+        
+        This handles cases where:
+        - Program was not closed properly (process left in background)
+        - RAM was not fully cleared by Python/Qt garbage collector
+        - User runs program multiple times from same terminal/session
+        """
+        # Clear ClaimsStore (central claims data)
+        self.claims_store.clear()
+        
+        # Clear GUI table (QStandardItemModel)
+        self.view.clear_claims_table()
+        
+        # Clear reminder tracking dictionaries
+        self.scoresheet_reminder_fired.clear()
+        self.timecontrol_reminder_fired.clear()
+        self.low_time_reminder_fired.clear()
+        self.flag_fall_reminder_fired.clear()
+        self.sofia_rule_fired.clear()
+        self.illegal_move_reminder_fired.clear()
+        self.mismatched_result_shown.clear()
+        
+        # Reset checkers (clears seen_positions in all checkers)
+        self.claims_manager.reset_checkers()
+        self.reminder_manager.reset_checkers()
+        
+        # Clear games list and mapping
+        self.games = []
+        self.game_id_to_index = {}
 
     # -------------------------------------------------------------------------
     # OPTIONS (Settings Persistence)
@@ -588,6 +623,9 @@ class ChessClaimController(QApplication):
             if getattr(self, '_engine_stopped', False):
                 return
             if entry:
+                # Skip duplicate MISMATCHED_RESULT entries (prevents duplicates on scan restart)
+                if self.claims_store.has_mismatched_result_for_game(entry.game_id):
+                    return  # Already analyzed this game for mismatched result
                 # Add to claims store and table
                 self.claims_store.add_claim(entry)
                 self.view.add_item_to_table(entry)
@@ -664,8 +702,41 @@ class ChessClaimController(QApplication):
         if not filepaths:
             return
 
+        # Build source_value_map for filter matching (same as in start_make_png_worker)
+        app_path = get_appdata_path()
+        source_value_map = {}
+        for source in self.sources_dialog.view.sources:
+            value = source.get_value()
+            if source.has_local():
+                source_value_map[value] = value
+            elif source.has_url():
+                if value in self.sources_dialog.downloads:
+                    filepath = self.sources_dialog.downloads[value]
+                    source_value_map[value] = filepath
+            elif source.has_livechess():
+                # Find matching livechess source from self.livechess_sources to get correct index
+                filepath = None
+                for lc_source in getattr(self, 'livechess_sources', []):
+                    if lc_source.url == value:
+                        # Reconstruct filename using stored index (need to find index)
+                        lc_index = self.livechess_sources.index(lc_source)
+                        filepath = os.path.join(app_path, lc_source.get_filename(lc_index))
+                        break
+                if filepath is None:
+                    # Fallback: create new source without index (old behavior)
+                    from src.models.livechesscloud import LiveChessCloudSource
+                    livechess_source = LiveChessCloudSource(value, source.get_round_num())
+                    filepath = os.path.join(app_path, livechess_source.get_filename())
+                source_value_map[value] = filepath
+
+        # Load filters for on_new_move as well
+        filters = getattr(self, 'filters', None)
+        if filters is None:
+            filters = self.sources_dialog.load_filters_from_sources_json()
+            self.filters = filters
+        
         lock = Lock()
-        make_pgn = MakePgn(filepaths, self.stop_event, lock)
+        make_pgn = MakePgn(filepaths, self.stop_event, lock, filters, source_value_map)
         make_pgn.make_pgn()
 
         self.on_pgn_updated()
@@ -837,11 +908,19 @@ class ChessClaimController(QApplication):
         self.view.change_scan_button_text(Status.INACTIVE)
 
     def update_status_bar_sources(self) -> None:
+        # Copy filters from SourceDialogController to main controller
+        if hasattr(self, 'sources_dialog') and self.sources_dialog:
+            self.filters = getattr(self.sources_dialog, 'filters', [])
+        
         valid_sources = self.sources_dialog.get_valid_sources()
         if valid_sources:
             self.view.set_sources_status(Status.OK, valid_sources)
         else:
             self.view.set_sources_status(Status.ERROR)
+        
+        # Update range filter status with count of active filters
+        active_filter_count = sum(1 for f in getattr(self, 'filters', []) if getattr(f, 'enabled', False))
+        self.view.set_range_status(active_filter_count)
 
     def update_claims_table(self, entry) -> None:
         # Skip adding to table if already cleared (was marked via Clear Resolved)
@@ -872,13 +951,50 @@ class ChessClaimController(QApplication):
     def start_make_png_worker(self, lock: Lock) -> None:
         filepaths = self.sources_dialog.get_filepath_list()
         
+        # Build a mapping from source value (URL/path) to filepath for filter matching
+        # This is needed because web sources have URLs as values but local paths as filepaths
+        app_path = get_appdata_path()
+        source_value_map = {}
+        if hasattr(self, 'sources_dialog') and self.sources_dialog:
+            # Get the list of sources with their values
+            for source in self.sources_dialog.view.sources:
+                value = source.get_value()
+                if source.has_local():
+                    # For local files, value is the filepath itself
+                    source_value_map[value] = value
+                elif source.has_url():
+                    # For web URLs, check if it's in downloads dict
+                    if value in self.sources_dialog.downloads:
+                        filepath = self.sources_dialog.downloads[value]
+                        source_value_map[value] = filepath
+                elif source.has_livechess():
+                    # For livechess, find matching source from self.livechess_sources to get correct index
+                    filepath = None
+                    for lc_source in getattr(self, 'livechess_sources', []):
+                        if lc_source.url == value:
+                            lc_index = self.livechess_sources.index(lc_source)
+                            filepath = os.path.join(app_path, lc_source.get_filename(lc_index))
+                            break
+                    if filepath is None:
+                        # Fallback: create new source without index (old behavior)
+                        from src.models.livechesscloud import LiveChessCloudSource
+                        livechess_source = LiveChessCloudSource(value, source.get_round_num())
+                        filepath = os.path.join(app_path, livechess_source.get_filename())
+                    source_value_map[value] = filepath
+        
+        # Load filters from sources.json if not already loaded
+        filters = getattr(self, 'filters', None)
+        if filters is None and hasattr(self, 'sources_dialog') and self.sources_dialog:
+            filters = self.sources_dialog.load_filters_from_sources_json()
+            self.filters = filters
+        
         # FIX: Run make_pgn SYNCHRONOUSLY first to ensure games.pgn exists
         # This ensures on_pgn_updated() has a valid file to load
-        make_pgn_sync = MakePgn(filepaths, None, lock)
+        make_pgn_sync = MakePgn(filepaths, None, lock, filters, source_value_map)
         make_pgn_sync.make_pgn()  # Synchronous call
         
         # Then start the background worker for periodic updates
-        self.make_pgn_worker = MakePgn(filepaths, self.stop_event, lock)
+        self.make_pgn_worker = MakePgn(filepaths, self.stop_event, lock, filters, source_value_map)
         self.make_pgn_worker.start()
 
     def start_scan_worker(self, lock: Lock) -> None:
@@ -946,6 +1062,11 @@ class SourceDialogController:
         self.stop_event = Event()  # Add stop event for polling workers
         self.apply_lock = Lock()
         self.shown_reminders = set()
+        
+        # Range filters for each source - always start empty (filters disabled by default)
+        self.filters: List[Any] = []  # List of RoundRange objects
+        self.sources_range_info: List[Any] = []  # List of SourceRangeInfo objects (cached)
+        self.filters_dialog_opened = False  # Track if user opened the Filters dialog
 
     def do_start(self) -> None:
         self.view.set_gui()
@@ -953,6 +1074,9 @@ class SourceDialogController:
         self.view.show()
 
     def do_resume(self) -> None:
+        # Reset filters dialog flag when dialog is reopened
+        # This ensures filters are disabled by default each time user opens the dialog
+        self.filters_dialog_opened = False
         self.view.show()
 
     def get_filepath_list(self) -> List[str]:
@@ -976,17 +1100,53 @@ class SourceDialogController:
                     self.view.add_default_source()
                     return
                 
-                for entry in data:
+                for i, entry in enumerate(data):
                     option = entry["option"]
                     value = entry["value"]
                     # For LiveChessCloud sources, restore round number too (default to 1 if not specified)
                     if option == 2 and "round" in entry:
-                        round_num = entry["round"] if entry.get("round", 1) > 0 else 1
+                        round_num = entry.get("round", 1) if entry.get("round", 1) > 0 else 1
                         self.view.add_source(option, value, round_num)
                     else:
                         self.view.add_source(option, value)
-        except Exception as e:
+                    
+                    # NOTE: We do NOT restore filters from sources.json here.
+                    # Filters are always disabled by default when dialog is opened.
+                    # User must explicitly open the "Filters" dialog to enable filtering.
+                    # This prevents accidental filtering on subsequent program runs.
+        except Exception:
             self.view.add_default_source()
+
+    def load_filters_from_sources_json(self) -> List[Any]:
+        """Load filters from sources.json and return as list of RoundRange objects."""
+        from src.models.filters import RoundRange
+        
+        filters = []
+        try:
+            sources_file = os.path.join(self.app_path, 'sources.json')
+            if not os.path.exists(sources_file):
+                print(f"[DEBUG load_filters] sources.json not found")
+                return filters
+            
+            with open(sources_file, 'r') as file:
+                data = json.load(file)
+            
+            for i, entry in enumerate(data):
+                if entry.get("filter_enabled", False):
+                    filter_obj = RoundRange(
+                        source_id=i,
+                        source_value=entry.get("value"),  # Store the source value for matching
+                        enabled=True,
+                        min_round_num=entry.get("filter_min_round"),
+                        min_board_num=entry.get("filter_min_board"),
+                        max_round_num=entry.get("filter_max_round"),
+                        max_board_num=entry.get("filter_max_board"),
+                    )
+                    filters.append(filter_obj)
+        except Exception as e:
+            pass
+        
+        return filters
 
     def on_delete_button_clicked(self, source_hbox) -> None:
         with self.apply_lock:
@@ -1007,12 +1167,16 @@ class SourceDialogController:
         Thread(target=self._apply_thread, daemon=True).start()
 
     def _apply_thread(self) -> None:
+        from src.models.workers import FetchRangeInfo
+        
         with self.apply_lock:
             self.filepaths = []
             self.downloads = {}
             self.livechess_sources = []
+            self.sources_range_info = []  # Reset cached range info
 
             download_id = 0
+            livechess_index = 0  # Counter for LiveChessCloud sources
             for source_hbox in self.view.sources:
                 option = source_hbox.get_source_index()
                 value = source_hbox.get_value()
@@ -1038,10 +1202,11 @@ class SourceDialogController:
                         source_hbox.set_status(Status.OK)
                         livechess_source = LiveChessCloudSource(url, round_num)
                         self.livechess_sources.append(livechess_source)
-                        # Add the generated PGN file path
-                        filepath = os.path.join(self.app_path, livechess_source.get_filename())
+                        # Add the generated PGN file path using livechess_index
+                        filepath = os.path.join(self.app_path, livechess_source.get_filename(livechess_index))
                         if filepath not in self.filepaths:
                             self.filepaths.append(filepath)
+                        livechess_index += 1
                     else:
                         source_hbox.set_status(Status.ERROR)
                 else:
@@ -1049,12 +1214,70 @@ class SourceDialogController:
 
             self.threadPool.waitForDone()
 
+            # Fetch range info for each valid source (synchronously)
+            # Use idx as source_id to match the index in sources list
+            for idx, source_hbox in enumerate(self.view.sources):
+                if not source_hbox.get_value():
+                    continue
+                
+                # Check if this source has a valid filepath
+                source_has_filepath = False
+                if source_hbox.has_local():
+                    filepath = source_hbox.get_value()
+                    source_has_filepath = filepath in self.filepaths
+                elif source_hbox.has_url():
+                    value = source_hbox.get_value()
+                    if value in self.downloads:
+                        source_has_filepath = True
+                elif source_hbox.has_livechess():
+                    source_has_filepath = True
+                
+                if source_has_filepath:
+                    fetch_worker = FetchRangeInfo(source_hbox, idx)  # Use idx as source_id
+                    info = fetch_worker.run()  # Run synchronously
+                    
+                    if info:
+                        self.sources_range_info.append(info)
+
             if self.filepaths:
                 self.view.enable_ok_button()
 
+    def on_filters_button_clicked(self) -> None:
+        """Open the range filter dialog after fetching source info."""
+        from src.views.filter_dialog import RangeFilterDialog
+        from PyQt6.QtWidgets import QMessageBox
+        
+        # Check if we have range info cached
+        if not self.sources_range_info:
+            QMessageBox.information(
+                self.view, "No Source Info",
+                "No source information available.\n\nPlease click 'Apply' first to load source information."
+            )
+            return
+        
+        # Mark that user opened the Filters dialog
+        self.filters_dialog_opened = True
+        
+        # Show filter dialog with cached info
+        dialog = RangeFilterDialog(self.sources_range_info)
+        if dialog.exec():
+            # Get filters from dialog
+            filters = dialog.get_filters()
+            
+            # Store filters
+            self.filters = filters
+            
+            # Save sources with updated filters
+            self.save_sources(filters)
+
     def on_ok_button_clicked(self) -> None:
-        # Save sources IMMEDIATELY before closing dialog
-        self.save_sources()
+        # If user did NOT open the Filters dialog, clear all filters
+        # This ensures that old filters from sources.json are not used accidentally
+        if not getattr(self, 'filters_dialog_opened', False):
+            self.filters = []  # Clear all filters
+        
+        # Save sources with filters IMMEDIATELY before closing dialog
+        self.save_sources(self.filters)
         
         # Now start background workers (they will run after app main loop starts)
         if self.livechess_sources:
@@ -1085,7 +1308,7 @@ class SourceDialogController:
         # Download/update LiveChessCloud live games (with polling)
         if self.livechess_sources:
             self.livechess_worker = DownloadLiveChessGames(
-                self.livechess_sources, 
+                self.livechess_sources,
                 self.stop_event
             )
             self.livechess_worker.start()
@@ -1097,13 +1320,40 @@ class SourceDialogController:
                 time.sleep(5)  # Wait longer to ensure games are fetched
                 self.livechess_worker.wait()  # Wait for initial run to complete
 
-        make_pgn = MakePgn(self.filepaths)
+        # Build source_value_map for filter matching
+        source_value_map = {}
+        for i, source_hbox in enumerate(self.view.sources):
+            value = source_hbox.get_value()
+            if source_hbox.has_local():
+                source_value_map[value] = value
+            elif source_hbox.has_url():
+                if value in self.downloads:
+                    filepath = self.downloads[value]
+                    source_value_map[value] = filepath
+            elif source_hbox.has_livechess():
+                # Find matching livechess source from self.livechess_sources to get correct index
+                filepath = None
+                for lc_source in getattr(self, 'livechess_sources', []):
+                    if lc_source.url == value:
+                        lc_index = self.livechess_sources.index(lc_source)
+                        filepath = os.path.join(self.app_path, lc_source.get_filename(lc_index))
+                        break
+                if filepath is None:
+                    # Fallback: create new source without index (old behavior)
+                    from src.models.livechesscloud import LiveChessCloudSource
+                    livechess_source = LiveChessCloudSource(value, source_hbox.get_round_num())
+                    filepath = os.path.join(self.app_path, livechess_source.get_filename())
+                source_value_map[value] = filepath
+
+        # Load filters and create PGN with filtering
+        filters = self.load_filters_from_sources_json()
+        make_pgn = MakePgn(self.filepaths, filters=filters, source_value_map=source_value_map)
         make_pgn.start()
         make_pgn.join()
 
-        # Save sources using SourceDialogController's method
+        # Save sources using SourceDialogController's method (includes filters)
         if self.sources_dialog:
-            self.sources_dialog.save_sources()
+            self.sources_dialog.save_sources(self.filters)
 
         # AUTOMATICALLY start Scan worker so user can see games immediately
         from threading import Thread
@@ -1129,8 +1379,13 @@ class SourceDialogController:
         self.start_make_png_worker(games_pgn_mutex)
         self.start_scan_worker(games_pgn_mutex)
 
-    def save_sources(self) -> None:
+    def save_sources(self, filters=None) -> None:
+        """Save sources to sources.json. Optionally accepts filters list."""
         data = []
+        
+        # Use provided filters or fall back to instance filters
+        if filters is None:
+            filters = self.filters
         
         for i, source in enumerate(self.view.sources):
             option = source.get_source_index()
@@ -1146,6 +1401,35 @@ class SourceDialogController:
                 round_num = source.get_round_num()
                 entry["round"] = round_num if round_num is not None else 1
             
+            # Find matching filter for this source (match by source_value first, then fallback to source_id)
+            matching_filter = None
+            if filters:
+                for f in filters:
+                    f_source_value = getattr(f, 'source_value', None)
+                    f_source_id = getattr(f, 'source_id', -1)
+                    
+                    # Primary match: compare source_value with current source value
+                    if f_source_value == value:
+                        matching_filter = f
+                        break
+                    # Fallback match: compare source_id with index (backward compatibility)
+                    elif f_source_id == i:
+                        matching_filter = f
+                        break
+            
+            # Add filter data - only save if filter is enabled, otherwise clear all filter fields
+            if matching_filter and getattr(matching_filter, 'enabled', False):
+                entry["filter_enabled"] = True
+                entry["filter_min_round"] = getattr(matching_filter, 'min_round_num', None)
+                entry["filter_min_board"] = getattr(matching_filter, 'min_board_num', None)
+                entry["filter_max_round"] = getattr(matching_filter, 'max_round_num', None)
+                entry["filter_max_board"] = getattr(matching_filter, 'max_board_num', None)
+            else:
+                # Filter not enabled or not found - explicitly clear all filter fields
+                entry["filter_enabled"] = False
+                # Don't save min/max round/board values when filter is disabled
+                # This ensures they won't be loaded as active filters on next startup
+            
             data.append(entry)
 
         # Ensure directory exists
@@ -1156,7 +1440,7 @@ class SourceDialogController:
             
             with open(sources_file, 'w') as file:
                 json.dump(data, file, indent=4)
-        except Exception as e:
+        except Exception:
             pass  # Silent failure for now
 
     def add_valid_url(self, url: str, download_id: int) -> None:

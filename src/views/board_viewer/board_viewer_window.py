@@ -2,6 +2,7 @@ import chess
 import chess.pgn
 import chess.svg
 import io
+import qtawesome as qta
 
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -37,6 +38,15 @@ class BoardViewerWindow(QMainWindow):
     def showEvent(self, event):
         super().showEvent(event)
         self.update_board()
+
+    def hideEvent(self, event):
+        """Clear search filter when the board viewer is closed/hidden."""
+        # Reset only the search box (player name / board number filter)
+        if hasattr(self, 'search_box'):
+            self.search_box.clear()
+        # Reapply filter to show all games without text filtering
+        self._apply_filter()
+        super().hideEvent(event)
 
     def __init__(self, pgn_path: str, parent=None):
         super().__init__(parent)
@@ -191,10 +201,10 @@ class BoardViewerWindow(QMainWindow):
         # --- Game navigation buttons (FIRST / PREV / NEXT / LAST GAME) ---
         game_nav_layout = QHBoxLayout()
 
-        self.btn_game_first = QPushButton("⏮")
-        self.btn_game_prev = QPushButton("◀")
-        self.btn_game_next = QPushButton("▶")
-        self.btn_game_last = QPushButton("⏭")
+        self.btn_game_first = QPushButton(qta.icon('mdi.arrow-collapse-up', color='#000000'), "First")
+        self.btn_game_prev = QPushButton(qta.icon('mdi.arrow-up', color='#000000'), "Previous")
+        self.btn_game_next = QPushButton(qta.icon('mdi.arrow-down', color='#000000'), "Next")
+        self.btn_game_last = QPushButton(qta.icon('mdi.arrow-collapse-down', color='#000000'), "Last")
 
         for btn in [self.btn_game_first, self.btn_game_prev, self.btn_game_next, self.btn_game_last]:
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -248,10 +258,10 @@ class BoardViewerWindow(QMainWindow):
 
         # Navigation buttons (moves)
         buttons_layout = QHBoxLayout()
-        self.btn_start = QPushButton("⏮")
-        self.btn_prev = QPushButton("◀")
-        self.btn_next = QPushButton("▶")
-        self.btn_end = QPushButton("⏭")
+        self.btn_start = QPushButton(qta.icon('mdi.arrow-collapse-left', color='#000000'), "Start")
+        self.btn_prev = QPushButton(qta.icon('mdi.arrow-left', color='#000000'), "Previous")
+        self.btn_next = QPushButton(qta.icon('mdi.arrow-right', color='#000000'), "Next")
+        self.btn_end = QPushButton(qta.icon('mdi.arrow-collapse-right', color='#000000'), "End")
 
         for btn in [self.btn_start, self.btn_prev, self.btn_next, self.btn_end]:
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -332,6 +342,56 @@ class BoardViewerWindow(QMainWindow):
 
         # Show ready list
         self.game_list.setVisible(True)
+
+    def _reload_with_filter_preserve(self, preferred_index):
+        """
+        Apply filter during PGN reload without auto-switching to first game.
+        
+        This method preserves the currently viewed game even when the filter
+        changes (e.g., when a game's result updates and it no longer matches
+        "Show only active games"). Unlike _apply_filter(), this does NOT
+        switch to the first game if the preferred game is not in the filtered list.
+        
+        Args:
+            preferred_index: The original index (0-based from PGN) of the game
+                           to try to preserve, or None if no preference.
+        """
+        text = self.search_box.text().lower().strip()
+        active_only = self.chk_active_only.isChecked()
+
+        # Apply filter
+        self.filtered_games = apply_filter(self.games, text, active_only)
+        self._refresh_game_list()
+
+        if not self.filtered_games:
+            return
+
+        # Try to find the preferred game in filtered list
+        if preferred_index is not None:
+            for row, (idx, game) in enumerate(self.filtered_games):
+                if idx == preferred_index:
+                    # Found it - restore position but don't trigger on_game_selected
+                    self._loading_game = True
+                    try:
+                        self.current_game_index = row
+                        index, game = self.filtered_games[row]
+                        self.current_game = game
+                        self.current_board = game.board()
+                        self.move_list = list(game.mainline_moves())
+                        self.move_index = len(self.move_list)
+                        self._compute_repetition_snapshots()
+                        self._compute_50move_snapshots()
+                        if hasattr(self, "game_list"):
+                            self.game_list.setCurrentRow(row)
+                    finally:
+                        self._loading_game = False
+                    self._refresh_pgn_with_highlight()
+                    self.update_board()
+                    return
+
+        # Game not in filtered list OR no preferred index - DON'T switch to first game.
+        # The current game remains unchanged, which is the desired behavior when
+        # workers update PGN and the user is actively viewing a game.
 
     # ---------------------------------------------------------
     # PGN HTML (Arbiter version with numbered related positions)
@@ -496,9 +556,21 @@ class BoardViewerWindow(QMainWindow):
         """
         Reload PGN file safely.
         If the PGN is temporarily broken (live write), keep old games.
+        Preserves scrollbar position to avoid jumping when workers update the PGN.
+        Preserves current game during filter re-application.
         """
+        # Save current scrollbar position before any updates
+        scrollbar = self.pgn_view.verticalScrollBar()
+        old_scroll_value = scrollbar.value() if scrollbar else 0
+        
         old_move_index = self.move_index
         old_len = len(self.move_list) if self.move_list else 0
+
+        # SAVE CURRENT GAME INDEX BEFORE RELOAD - this is critical to preserve
+        # the current game when filter is re-applied after worker updates PGN
+        current_game_index = None
+        if self.current_game is not None and 0 <= self.current_game_index < len(self.filtered_games):
+            current_game_index = self.filtered_games[self.current_game_index][0]
 
         try:
             with open(pgn_path, "r", encoding="utf-8") as f:
@@ -538,7 +610,17 @@ class BoardViewerWindow(QMainWindow):
         self.games = new_games
         self.filtered_games = list(self.games)
 
-        self._apply_filter()
+        # Temporarily disable auto-scroll during filter apply
+        self._preserve_scroll_during_reload = True
+        try:
+            # Use new method that preserves current game instead of switching to first
+            self._reload_with_filter_preserve(current_game_index)
+        finally:
+            self._preserve_scroll_during_reload = False
+        
+        # Restore scrollbar position after reload completes
+        if scrollbar and old_scroll_value > 0:
+            scrollbar.setValue(old_scroll_value)
 
         # restore move / auto-follow
         if self.current_game and self.move_list:
@@ -553,7 +635,6 @@ class BoardViewerWindow(QMainWindow):
                 self.move_index = max(0, min(old_move_index, len(self.move_list)))
 
             self.update_board()
-            self._refresh_pgn_with_highlight()
 
     # ---------------------------------------------------------
     # REPETITION SNAPSHOTS (Referee version: only key sequence)
@@ -731,8 +812,7 @@ class BoardViewerWindow(QMainWindow):
         if self.current_game:
             highlight = self.move_index - 1 if self.move_index > 0 else None
             html = self.build_pgn_html(self.current_game, highlight_index=highlight)
-            self.pgn_view.setHtml(html)
-            self._apply_no_underline_style()
+            self._update_pgn_html_preserve_scroll(html)
 
         # --- PLAYER NAMES AND CLOCK UPDATE ---
         if self.current_game is None:
@@ -833,13 +913,33 @@ class BoardViewerWindow(QMainWindow):
     # ---------------------------------------------------------
     # MOVE NAVIGATION
     # ---------------------------------------------------------
+    def _update_pgn_html_preserve_scroll(self, html: str):
+        """
+        Update PGN view HTML while preserving scrollbar position.
+        
+        Args:
+            html: The new HTML content to display
+        """
+        # Save current vertical scrollbar position
+        scrollbar = self.pgn_view.verticalScrollBar()
+        old_value = scrollbar.value() if scrollbar else 0
+        
+        # Update the HTML content
+        self.pgn_view.setHtml(html)
+        self._apply_no_underline_style()
+        
+        # Restore scrollbar position (only if it was not at the top)
+        if old_value > 0 and scrollbar:
+            max_scroll = scrollbar.maximum()
+            if old_value <= max_scroll:
+                scrollbar.setValue(old_value)
+
     def _refresh_pgn_with_highlight(self):
         if not self.current_game:
             return
         highlight = self.move_index - 1 if self.move_index > 0 else None
         html = self.build_pgn_html(self.current_game, highlight_index=highlight)
-        self.pgn_view.setHtml(html)
-        self._apply_no_underline_style()
+        self._update_pgn_html_preserve_scroll(html)
 
     def go_start(self) -> None:
         self.move_index = 0
@@ -872,7 +972,6 @@ class BoardViewerWindow(QMainWindow):
 
         self.move_index = index + 1
         self.update_board()
-        self.highlight_current_move(index)
 
     # ---------------------------------------------------------
     # MOVE HIGHLIGHT
@@ -882,8 +981,7 @@ class BoardViewerWindow(QMainWindow):
             return
 
         html = self.build_pgn_html(self.current_game, highlight_index=index)
-        self.pgn_view.setHtml(html)
-        self._apply_no_underline_style()
+        self._update_pgn_html_preserve_scroll(html)
 
     # ---------------------------------------------------------
     # JUMP TO MOVE (for controller)

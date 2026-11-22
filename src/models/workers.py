@@ -19,11 +19,238 @@ from src.models.livechesscloud import (
     fetch_index, fetch_game, generate_pgn_for_round
 )
 
+from src.models.filters import SourceRangeInfo, parse_round_string
+
 if TYPE_CHECKING:
     from src.controllers import SourceDialogController
     from src.views.dialog_view import SourceHBox
     from threading import Event, Lock
     from PyQt6.QtWidgets import QAction
+
+
+# ---------------------------------------------------------
+# FETCH RANGE INFO WORKER
+# ---------------------------------------------------------
+
+class FetchRangeInfo:
+    """
+    Worker to fetch range information from a PGN source.
+    
+    Reads/downloads the PGN and extracts round range metadata without
+    storing the actual games. Used for displaying filter options to user.
+    
+    This is a plain class (not QRunnable) so it can be used with standard threads.
+    """
+    
+    def __init__(self, source: Any, source_id: int):
+        """
+        Args:
+            source: SourceHBox object containing source configuration
+            source_id: Index/ID of this source in the list
+        """
+        self.source = source
+        self.source_id = source_id
+    
+    def run(self) -> Optional[SourceRangeInfo]:
+        """Run the range info fetching and return SourceRangeInfo."""
+        try:
+            if self.source.has_url():
+                return self._fetch_web_range_info()
+            elif self.source.has_local():
+                return self._fetch_local_range_info()
+            elif self.source.has_livechess():
+                return self._fetch_livechess_range_info()
+        except Exception:
+            pass
+        return None
+    
+    def _fetch_local_range_info(self) -> Optional[SourceRangeInfo]:
+        """Read local PGN file and extract range info."""
+        filepath = self.source.get_value()
+        
+        if not filepath or not os.path.exists(filepath):
+            return None
+        
+        games_data = []
+        
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                while True:
+                    game = read_game(f)
+                    if not game:
+                        break
+                    
+                    round_str = game.headers.get("Round", "")
+                    white = game.headers.get("White", "?")
+                    black = game.headers.get("Black", "?")
+                    
+                    r, b = parse_round_string(round_str)
+                    games_data.append((r, b, f"{r}.{b} - {white} vs {black}"))
+            
+            if not games_data:
+                return None
+            
+            # Sort by round, then board
+            games_data.sort(key=lambda x: (x[0], x[1]))
+            
+            min_r = games_data[0][0]
+            max_r = games_data[-1][0]
+            min_b = games_data[0][1]
+            max_b = games_data[-1][1]
+            
+            return SourceRangeInfo(
+                source_id=self.source_id,
+                source_type="local",
+                value=filepath,
+                total_games=len(games_data),
+                min_round_num=min_r,
+                max_round_num=max_r,
+                min_board_num=min_b,
+                max_board_num=max_b,
+                first_game_info=games_data[0][2],
+                last_game_info=games_data[-1][2],
+            )
+        except Exception:
+            return None
+    
+    def _fetch_web_range_info(self) -> Optional[SourceRangeInfo]:
+        """Download PGN from URL and extract range info."""
+        url = self.source.get_value()
+        
+        if not url:
+            return None
+        
+        # Download full PGN (acceptable per requirements)
+        data = download_pgn(url)
+        
+        if not data:
+            return None
+        
+        try:
+            content = data.decode("utf-8")
+        except UnicodeDecodeError:
+            try:
+                content = data.decode("latin-1")
+            except Exception:
+                return None
+        
+        # Parse PGN content
+        from io import StringIO
+        f = StringIO(content)
+        
+        games_data = []
+        
+        while True:
+            game = read_game(f)
+            if not game:
+                break
+            
+            round_str = game.headers.get("Round", "")
+            white = game.headers.get("White", "?")
+            black = game.headers.get("Black", "?")
+            
+            r, b = parse_round_string(round_str)
+            games_data.append((r, b, f"{r}.{b} - {white} vs {black}"))
+        
+        if not games_data:
+            return None
+        
+        # Sort by round, then board
+        games_data.sort(key=lambda x: (x[0], x[1]))
+        
+        min_r = games_data[0][0]
+        max_r = games_data[-1][0]
+        min_b = games_data[0][1]
+        max_b = games_data[-1][1]
+        
+        return SourceRangeInfo(
+            source_id=self.source_id,
+            source_type="web",
+            value=url,
+            total_games=len(games_data),
+            min_round_num=min_r,
+            max_round_num=max_r,
+            min_board_num=min_b,
+            max_board_num=max_b,
+            first_game_info=games_data[0][2],
+            last_game_info=games_data[-1][2],
+        )
+    
+    def _fetch_livechess_range_info(self) -> Optional[SourceRangeInfo]:
+        """Fetch range info from LiveChessCloud API."""
+        # Get URL from SourceHBox and extract tournament ID
+        url = self.source.get_value() if hasattr(self.source, 'get_value') else None
+        
+        if not url:
+            return None
+        
+        from src.models.livechesscloud import extract_tournament_id
+        tournament_id = extract_tournament_id(url)
+        
+        if not tournament_id:
+            return None
+        
+        try:
+            # Fetch tournament metadata
+            tournament = fetch_tournament(tournament_id)
+            
+            if not tournament or not tournament.rounds:
+                return None
+            
+            games_data = []
+            
+            # Get round number from source (default to 1)
+            round_num = self.source.get_round_num() if hasattr(self.source, 'get_round_num') else 1
+            
+            # Fetch index for the specified round
+            index_data = fetch_index(tournament_id, round_num)
+            
+            if not index_data:
+                return None
+            
+            # Build games data from pairings
+            white_name = "?"
+            black_name = "?"
+            
+            for game_num, pairing in enumerate(index_data.pairings, start=1):
+                # Get player names
+                white_player = pairing.get("white", {}) if pairing else {}
+                black_player = pairing.get("black", {}) if pairing else {}
+                
+                w_fname = white_player.get("fname", "") or ""
+                w_lname = white_player.get("lname", "") or ""
+                b_fname = black_player.get("fname", "") or ""
+                b_lname = black_player.get("lname", "") or ""
+                
+                white_name = f"{w_lname}, {w_fname}".strip().strip(",") or "?"
+                black_name = f"{b_lname}, {b_fname}".strip().strip(",") or "?"
+                
+                # Round format is "round.board" for LiveChessCloud
+                r, b = round_num, game_num
+                games_data.append((r, b, f"{r}.{b} - {white_name} vs {black_name}"))
+            
+            if not games_data:
+                return None
+            
+            min_r = games_data[0][0]
+            max_r = games_data[-1][0]
+            min_b = games_data[0][1]
+            max_b = games_data[-1][1]
+            
+            return SourceRangeInfo(
+                source_id=self.source_id,
+                source_type="livechess",
+                value=url,  # Use full URL for matching, not just tournament_id
+                total_games=len(games_data),
+                min_round_num=min_r,
+                max_round_num=max_r,
+                min_board_num=min_b,
+                max_board_num=max_b,
+                first_game_info=games_data[0][2],
+                last_game_info=games_data[-1][2],
+            )
+        except Exception:
+            return None
 
 
 # ---------------------------------------------------------
@@ -457,7 +684,7 @@ class DownloadLiveChessGames(QThread):
             generate_pgn_for_round
         )
         
-        for source in self.sources:
+        for source_index, source in enumerate(self.sources):
             status = Status.OK
             
             if not source.is_valid:
@@ -494,8 +721,8 @@ class DownloadLiveChessGames(QThread):
             pgn_content = generate_pgn_for_round(
                 tournament, round_data, games, round_num
             )
-            # Write PGN to file
-            filename = source.get_filename()
+            # Write PGN to file using source_index for consistent naming
+            filename = source.get_filename(source_index)
             filepath = os.path.join(self.app_path, filename)
             
             try:
@@ -507,8 +734,8 @@ class DownloadLiveChessGames(QThread):
     
     def get_filepaths(self) -> List[str]:
         """Get list of PGN file paths for this source type."""
-        return [os.path.join(self.app_path, source.get_filename()) 
-                for source in self.sources if source.is_valid]
+        return [os.path.join(self.app_path, source.get_filename(idx))
+                for idx, source in enumerate(self.sources) if source.is_valid]
 
 
 # ---------------------------------------------------------
@@ -690,17 +917,20 @@ class MakePgn(Thread):
     """
     Creates a combined PGN file from all available sources.
     This worker does NOT emit Qt signals (it is a plain Thread).
+    Supports optional round range filtering for each source.
     """
 
     INTERVAL = 4
-    __slots__ = ["filepaths", "stop_event", "is_running", "lock", "daemon"]
+    __slots__ = ["filepaths", "stop_event", "is_running", "lock", "daemon", "filters", "source_value_map"]
 
-    def __init__(self, filepaths: List[str], stop_event: Event = None, lock: Lock = None):
+    def __init__(self, filepaths: List[str], stop_event: Event = None, lock: Lock = None, filters: List[Any] = None, source_value_map: Dict[str, str] = None):
         super().__init__()
         self.filepaths = filepaths
         self.lock = lock
         self.stop_event = stop_event
         self.daemon = True
+        self.filters = filters or []  # List of RoundRange filters
+        self.source_value_map = source_value_map or {}  # Maps source value (URL) to filepath
 
         app_path = get_appdata_path()
         self.filename = os.path.join(app_path, "games.pgn")
@@ -716,24 +946,150 @@ class MakePgn(Thread):
     def make_pgn(self):
         """
         Merges all PGN files into a single combined PGN.
+        Applies round range filtering if filters are provided.
         Ensures proper separation between games.
         """
-
+        import io
+        from src.models.filters import RoundRange, parse_round_string
+        
         data = b""
-        for filepath in self.filepaths:
+        
+        # Build reverse mapping from filepath to source value for filter matching
+        filepath_to_source_value = {}
+        for source_value, mapped_filepath in self.source_value_map.items():
+            normalized_mapped = mapped_filepath.replace("\\", "/")
+            filepath_to_source_value[normalized_mapped] = source_value
+        
+        for filepath_index, filepath in enumerate(self.filepaths):
+            # Find active filter for this source (if any) - match by source_value first, then fallback to source_id
+            active_filter = None
+            if self.filters:
+                # Normalize the filepath for matching
+                normalized_filepath = filepath.replace("\\", "/")
+                
+                # Get the source value (URL) for this filepath
+                source_value_for_file = filepath_to_source_value.get(normalized_filepath, None)
+                
+                for f in self.filters:
+                    f_source_value = getattr(f, 'source_value', None)
+                    f_source_id = getattr(f, 'source_id', -1)
+                    f_enabled = getattr(f, 'enabled', False)
+                    
+                    # Primary match: compare source_value with the source value for this filepath
+                    if f_source_value is not None and source_value_for_file is not None:
+                        normalized_filter_value = f_source_value.replace("\\", "/")
+                        normalized_file_source_value = source_value_for_file.replace("\\", "/")
+                        
+                        # Direct match
+                        if normalized_filter_value == normalized_file_source_value:
+                            active_filter = f
+                            break
+                        
+                        # For LiveChessCloud, also try matching by UUID fragment
+                        # Extract UUID from filter value and file source value
+                        if "livechesscloud" in normalized_file_source_value.lower():
+                            # Get UUID from file source value (after #)
+                            if "#" in normalized_file_source_value:
+                                file_uuid = normalized_file_source_value.split("#")[-1].split("-")[0] if "-" in normalized_file_source_value.split("#")[-1] else normalized_file_source_value.split("#")[-1]
+                            else:
+                                file_uuid = None
+                            
+                            # Get UUID from filter value
+                            if f_source_value and "#" in f_source_value:
+                                filter_uuid = f_source_value.split("#")[-1].split("-")[0] if "-" in f_source_value.split("#")[-1] else f_source_value.split("#")[-1]
+                            elif f_source_value and len(f_source_value) == 36 and "-" in f_source_value:  # UUID format
+                                filter_uuid = f_source_value.split("-")[0]
+                            else:
+                                filter_uuid = None
+                            
+                            if file_uuid and filter_uuid and file_uuid == filter_uuid:
+                                active_filter = f
+                                break
+                    
+                    # Secondary match: compare source_value directly with filepath (for local files)
+                    elif f_source_value is not None:
+                        normalized_filter_value = f_source_value.replace("\\", "/")
+                        
+                        if normalized_filepath == normalized_filter_value:
+                            active_filter = f
+                            break
+                    
+                    # Fallback match: compare source_id with filepath_index (backward compatibility)
+                    elif f_source_id == filepath_index and f_enabled:
+                        active_filter = f
+                        break
+            
             try:
-                with open(filepath, "rb") as in_file:
-                    content = in_file.read().strip()
-                    if not content:
-                        continue
-                    data += b"\n\n" + content + b"\n\n"
+                # If no active filter, copy content binarily to preserve all data including clocks/EMTs
+                if active_filter is None:
+                    with open(filepath, "rb") as in_file:
+                        content = in_file.read().strip()
+                        if content:
+                            data += b"\n\n" + content + b"\n\n"
+                else:
+                    # Filter is active - parse and filter games
+                    with open(filepath, "r", encoding="utf-8") as in_file:
+                        content = ""
+                        
+                        while True:
+                            game = read_game(in_file)
+                            if not game:
+                                break
+                            
+                            # Check filter
+                            round_str = game.headers.get("Round", "")
+                            in_range = active_filter.is_game_in_range(round_str)
+                            
+                            if not in_range:
+                                continue  # Skip this game
+                            
+                            # Serialize game preserving comments
+                            pgn_io = io.StringIO()
+                            
+                            for tag, value in game.headers.items():
+                                if value and str(value) != "None":
+                                    pgn_io.write(f'[{tag} "{value}"]\n')
+                            
+                            pgn_io.write("\n")
+                            
+                            board = game.board()
+                            for node in game.mainline():
+                                if node.move:
+                                    try:
+                                        san = board.san(node.move)
+                                        pgn_io.write(san + " ")
+                                        board.push(node.move)
+                                        
+                                        if node.comment:
+                                            pgn_io.write(f"{{{node.comment}}} ")
+                                    except Exception:
+                                        pgn_io.write(node.move.uci() + " ")
+                            
+                            result = game.headers.get("Result", "*")
+                            if result and str(result) != "*":
+                                pgn_io.write(f" {result}")
+                            
+                            pgn_io.write("\n\n")
+                            content += pgn_io.getvalue()
+                        
+                        if content.strip():
+                            data += content.encode("utf-8")
+                            
             except FileNotFoundError:
                 continue
+            
+            except Exception:
+                continue
 
+        # Truncate the file first to ensure clean state (handles case where data is empty)
         self.lock_file()
         try:
             with open(self.filename, "wb") as file:
-                file.write(data)
+                if data:
+                    file.write(data)
+                else:
+                    # Explicitly truncate to ensure clean empty state
+                    file.truncate(0)
         finally:
             self.release_file()
 
@@ -744,4 +1100,3 @@ class MakePgn(Thread):
     def release_file(self):
         if self.lock:
             self.lock.release()
-

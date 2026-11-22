@@ -103,6 +103,16 @@ class FlagFallChecker(BaseChecker):
                     else:
                         printable_move = f"{move_num} ({clock_time})"
                     
+                    # Determine which player's flag fell based on whose turn it was
+                    # If (idx + 1) is odd, it was White's move to make, so White ran out of time
+                    # If (idx + 1) is even, it was Black's move to make, so Black ran out of time
+                    if (idx + 1) % 2 == 1:
+                        flag_fall_player = "White"
+                        expected_result = "0-1"  # Black wins by time
+                    else:
+                        flag_fall_player = "Black"
+                        expected_result = "1-0"  # White wins by time
+                    
                     entry = ClaimEntry(
                         type=ClaimType.FLAG_FALL_REMINDER,
                         board_number=board_number,
@@ -111,8 +121,12 @@ class FlagFallChecker(BaseChecker):
                         game_index=0,
                         move_counter=move_counter,
                         start_move_counter=0,
-                        comment=f"Flag fall: clock reached {clock_time}",
+                        comment=f"Flag fall: {flag_fall_player} ran out of time (clock reached {clock_time})",
                         game_id=gid,
+                        extra_data={
+                            "flag_fall_player": flag_fall_player,
+                            "expected_result": expected_result,
+                        }
                     )
                     entries.append(entry)
                     break
@@ -149,6 +163,14 @@ class FlagFallChecker(BaseChecker):
                         else:
                             printable_move = str(move_num)
                         
+                        # Determine which player's flag fell based on whose turn it was
+                        if (idx + 1) % 2 == 1:
+                            flag_fall_player = "White"
+                            expected_result = "0-1"  # Black wins by time
+                        else:
+                            flag_fall_player = "Black"
+                            expected_result = "1-0"  # White wins by time
+                        
                         entry = ClaimEntry(
                             type=ClaimType.FLAG_FALL_REMINDER,
                             board_number=board_number,
@@ -157,8 +179,12 @@ class FlagFallChecker(BaseChecker):
                             game_index=0,
                             move_counter=move_counter,
                             start_move_counter=0,
-                            comment=f"Flag fall indicated in PGN: {node.comment}",
+                            comment=f"Flag fall indicated in PGN: {flag_fall_player} ran out of time - {node.comment}",
                             game_id=gid,
+                            extra_data={
+                                "flag_fall_player": flag_fall_player,
+                                "expected_result": expected_result,
+                            }
                         )
                         entries.append(entry)
                         break

@@ -6,7 +6,7 @@ Flags games where the recorded result doesn't match the final position evaluatio
 Uses background workers to prevent UI freeze during analysis.
 """
 
-from typing import List, Any, Set, Optional
+from typing import List, Any, Set, Optional, Dict
 import chess
 import chess.pgn
 
@@ -104,6 +104,34 @@ class MismatchedResultChecker(BaseChecker):
         
         return True
 
+    def _check_flag_fall_override(self, claims_model: Any, gid: str, declared_result: str) -> bool:
+        """
+        Check if a flag fall claim exists for this game and if the declared result matches it.
+        
+        Args:
+            claims_model: The Claims model instance (has access to claims_store)
+            gid: Game ID
+            declared_result: The declared result from PGN headers
+            
+        Returns:
+            True if flag fall exists AND result is consistent with it (should skip reminder)
+            False if no flag fall or result is inconsistent with flag fall (show reminder)
+        """
+        # Get claims_store from claims_model
+        claims_store = getattr(claims_model, 'claims_store', None)
+        if claims_store is None:
+            return False
+        
+        # Check for flag fall claim
+        flag_fall_info = claims_store.get_flag_fall_info_for_game(gid)
+        
+        if flag_fall_info is not None:
+            expected_result = flag_fall_info.get('expected_result')
+            # If declared result matches expected result from flag fall, skip reminder
+            return declared_result == expected_result
+        
+        return False
+    
     def _create_entry_from_score(
         self,
         game: Any,
@@ -116,6 +144,11 @@ class MismatchedResultChecker(BaseChecker):
         """Create a ClaimEntry if the score indicates a mismatch."""
         if not self._evaluate_result_match(engine_score, parsed_result):
             gid = self.make_game_id(game)
+            
+            # Check if flag fall override applies - if so, skip this reminder
+            if self._check_flag_fall_override(claims_model, gid, result):
+                return None
+            
             reminder_key = f"{gid}:mismatchedresult"
             
             if reminder_key not in self.shown_reminders:

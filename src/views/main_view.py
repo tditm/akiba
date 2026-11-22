@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import platform
+import pathlib
+import re
 from datetime import datetime
 from typing import Optional, Callable, List
 
@@ -62,6 +64,8 @@ class ChessClaimView(QMainWindow):
         "error_pixmap",
         "source_label",
         "source_image",
+        "range_label",  # NEW: Range filter display
+        "range_image",  # NEW: Range tick icon
         "download_label",
         "download_image",
         "scan_label",
@@ -125,6 +129,8 @@ class ChessClaimView(QMainWindow):
         # Status bar labels and images
         self.source_label = QLabel()
         self.source_image = QLabel()
+        self.range_label = QLabel()  # NEW: Range filter display
+        self.range_image = QLabel()  # NEW: Range tick icon
         self.download_label = QLabel()
         self.download_image = QLabel()
         self.scan_label = QLabel()
@@ -351,6 +357,7 @@ class ChessClaimView(QMainWindow):
         sources_button.setMinimumWidth(125)
 
         self.source_image.setObjectName("source-image")
+        self.range_image.setObjectName("range-image")
         self.download_image.setObjectName("download-image")
         self.scan_image.setObjectName("scan-image")
 
@@ -377,6 +384,13 @@ class ChessClaimView(QMainWindow):
         # Add widgets with consistent spacing
         center_layout.addWidget(self.source_label)
         center_layout.addWidget(self.source_image)
+        
+        # NEW: Range filter label and tick icon (hidden by default, shown when filters are active)
+        self.range_label.setVisible(False)
+        self.range_image.setVisible(False)
+        center_layout.addWidget(self.range_label)
+        center_layout.addWidget(self.range_image)
+        
         center_layout.addWidget(self.download_label)
         center_layout.addWidget(self.download_image)
         center_layout.addWidget(self.scan_label)
@@ -446,10 +460,25 @@ class ChessClaimView(QMainWindow):
 
         self.set_pixmap(self.source_image, status)
 
+    def set_range_status(self, filter_count: int = 0) -> None:
+        """Update the range filter status in the status bar.
+        
+        Args:
+            filter_count: Number of active range filters (default: 0)
+        """
+        if filter_count > 0:
+            self.range_label.setText(f"Range ({filter_count})")
+            self.set_pixmap(self.range_image, Status.OK)
+            self.range_label.setVisible(True)
+            self.range_image.setVisible(True)
+        else:
+            self.range_label.setVisible(False)
+            self.range_image.setVisible(False)
+
     def set_download_status(self, status: Status) -> None:
         """Update the download status in the status bar."""
         timestamp = str(datetime.now().strftime("%H:%M:%S"))
-        self.download_label.setText(f"{timestamp} Download:")
+        self.download_label.setText(f"Download ({timestamp})")
 
         self.set_pixmap(self.download_image, status)
 
@@ -460,7 +489,7 @@ class ChessClaimView(QMainWindow):
     def set_scan_status(self, status: Status) -> None:
         """Update the scan status in the status bar."""
         timestamp = str(datetime.now().strftime("%H:%M:%S"))
-        self.scan_label.setText(f"Scan ({timestamp}):")
+        self.scan_label.setText(f"Scan ({timestamp})")
         self.set_pixmap(self.scan_image, status)
 
         if status == Status.ACTIVE:
@@ -588,8 +617,9 @@ class ChessClaimView(QMainWindow):
         self.about_dialog.set_gui()
         self.about_dialog.show()
     def open_user_manual(self) -> None:
-        """Open the user documentation file in an internal browser window."""
+        """Open the user documentation file in an internal window with clickable links."""
         import os
+        import re
         from src.helpers import resource_path
         
         # Get the path to USER_DOCUMENTATION.md using resource_path (works for both dev and frozen mode)
@@ -615,9 +645,12 @@ class ChessClaimView(QMainWindow):
             )
             return
         
+        # Convert markdown to HTML manually (without external dependencies)
+        html_content = self._markdown_to_html(markdown_content)
+        
         # Create a new window for the manual
-        from PyQt6.QtWidgets import QMainWindow, QTextBrowser, QVBoxLayout, QWidget
-        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
+        from PyQt6.QtGui import QTextDocument
         
         self.manual_window = QMainWindow()
         self.manual_window.setWindowTitle("Akiba - User Manual")
@@ -628,16 +661,321 @@ class ChessClaimView(QMainWindow):
         self.manual_window.setCentralWidget(central_widget)
         layout = QVBoxLayout(central_widget)
         
-        # Create QTextBrowser with markdown support
+        # Create QTextBrowser for displaying HTML with clickable links
+        from PyQt6.QtWidgets import QTextBrowser
         self.manual_browser = QTextBrowser()
-        # Convert markdown to rich text (QTextBrowser has limited markdown support, but basic formatting works)
-        self.manual_browser.setMarkdown(markdown_content)
+        self.manual_browser.setDocument(QTextDocument())
+        self.manual_browser.setHtml(html_content)
         self.manual_browser.setFontFamily("Segoe UI")
         self.manual_browser.setFontPointSize(10)
+        
+        # Enable external links to open in system browser
+        self.manual_browser.setOpenExternalLinks(True)
+        
         layout.addWidget(self.manual_browser)
         
         # Show the window
         self.manual_window.show()
+    
+    def _markdown_to_html(self, markdown_text: str) -> str:
+        """Convert markdown text to HTML with proper link support."""
+        lines = markdown_text.split('\n')
+        html_lines = []
+        in_code_block = False
+        in_list = False
+        list_type = None  # 'ordered' or 'unordered'
+        in_table = False  # Track if we're inside a table
+        
+        # CSS styles for the HTML document
+        css_styles = """
+        <style>
+            body {
+                font-family: "Segoe UI", Arial, sans-serif;
+                margin: 20px;
+                line-height: 1.6;
+                color: #333;
+                max-width: 900px;
+            }
+            h1 { color: #2c3e50; border-bottom: 2px solid #3498db; padding-bottom: 10px; margin-top: 24px; }
+            h2 { color: #2c3e50; border-bottom: 1px solid #bdc3c7; padding-bottom: 8px; margin-top: 24px; }
+            h3 { color: #34495e; margin-top: 20px; }
+            h4, h5, h6 { color: #34495e; margin-top: 16px; }
+            a { color: #3498db; text-decoration: none; cursor: pointer; }
+            a:hover { text-decoration: underline; }
+            code {
+                background-color: #f4f4f4;
+                padding: 2px 6px;
+                border-radius: 3px;
+                font-family: "Consolas", "Courier New", monospace;
+            }
+            pre {
+                background-color: #f4f4f4;
+                padding: 12px;
+                border-radius: 5px;
+                overflow-x: auto;
+            }
+            pre code {
+                background-color: transparent;
+                padding: 0;
+            }
+            blockquote {
+                border-left: 4px solid #3498db;
+                margin: 0;
+                padding-left: 16px;
+                color: #7f8c8d;
+            }
+            table {
+                border-collapse: collapse;
+                width: 100%;
+                margin: 16px 0;
+            }
+            th, td {
+                border: 1px solid #bdc3c7;
+                padding: 8px 12px;
+                text-align: left;
+            }
+            th {
+                background-color: #ecf0f1;
+                font-weight: bold;
+            }
+            tr:nth-child(even) {
+                background-color: #f9f9f9;
+            }
+            ul, ol {
+                margin: 8px 0;
+                padding-left: 30px;
+            }
+            li {
+                margin: 4px 0;
+            }
+            hr {
+                border: none;
+                border-top: 1px solid #bdc3c7;
+                margin: 20px 0;
+            }
+            .back-link {
+                margin-top: 20px;
+                margin-bottom: 10px;
+                text-align: center;
+            }
+            .back-link a {
+                background-color: #3498db;
+                color: white !important;
+                padding: 10px 25px;
+                border-radius: 5px;
+                text-decoration: none !important;
+                display: inline-block;
+            }
+            .back-link a:hover {
+                background-color: #2980b9;
+            }
+        </style>
+        """
+        
+        # Track H2 sections for adding Back links at the end of each section
+        previous_h2_anchor = None
+        first_h2_seen = False  # Don't add Back link before the first H2 section
+        
+        for line in lines:
+            stripped = line.strip()
+            
+            # Empty line
+            if not stripped:
+                if in_list:
+                    html_lines.append('</' + list_type + '>')
+                    in_list = False
+                html_lines.append('')
+                continue
+            
+            # Code block start/end
+            if stripped.startswith('```'):
+                if in_code_block:
+                    html_lines.append('</code></pre>')
+                    in_code_block = False
+                else:
+                    if in_list:
+                        html_lines.append('</' + list_type + '>')
+                        in_list = False
+                    html_lines.append('<pre><code>')
+                    in_code_block = True
+                continue
+            
+            # Code block content
+            if in_code_block:
+                html_lines.append(self._escape_html(stripped))
+                continue
+            
+            # Horizontal rule - close table first
+            if stripped == '---' or stripped.startswith('***') or stripped.startswith('___'):
+                if in_table:
+                    html_lines.append('</table>')
+                    in_table = False
+                if in_list:
+                    html_lines.append('</' + list_type + '>')
+                    in_list = False
+                # Add Back link before the horizontal rule separator (only after first H2 section)
+                if first_h2_seen and previous_h2_anchor is not None:
+                    html_lines.append('<div class="back-link">')
+                    html_lines.append('<a href="#top">← Back to Main Menu</a>')
+                    html_lines.append('</div>')
+                html_lines.append('<hr>')
+                continue
+            
+            # Headers - close table first (no Back link here since HR handles it)
+            header_match = re.match(r'^(#{1,6})\s+(.+)$', stripped)
+            if header_match:
+                if in_table:
+                    html_lines.append('</table>')
+                    in_table = False
+                if in_list:
+                    html_lines.append('</' + list_type + '>')
+                    in_list = False
+                
+                level = len(header_match.group(1))
+                raw_text = header_match.group(2)
+                # Create anchor ID from raw text (before inline processing)
+                anchor_id = self._slugify(raw_text)
+                # Then process inline markup for display
+                text = self._process_inline_markup(raw_text)
+                
+                if level == 2:
+                    previous_h2_anchor = anchor_id
+                    first_h2_seen = True  # Mark that we've seen the first H2 section
+                
+                html_lines.append(f'<h{level} id="{anchor_id}">{text}</h{level}>')
+                continue
+            
+            # Unordered list - close table first
+            unordered_match = re.match(r'^[-*]\s+(.+)$', stripped)
+            if unordered_match:
+                if in_table:
+                    html_lines.append('</table>')
+                    in_table = False
+                if not in_list or list_type != 'ul':
+                    if in_list:
+                        html_lines.append('</' + list_type + '>')
+                    html_lines.append('<ul>')
+                    in_list = True
+                    list_type = 'ul'
+                text = self._process_inline_markup(unordered_match.group(1))
+                html_lines.append(f'<li>{text}</li>')
+                continue
+            
+            # Ordered list - close table first
+            ordered_match = re.match(r'^\d+\.\s+(.+)$', stripped)
+            if ordered_match:
+                if in_table:
+                    html_lines.append('</table>')
+                    in_table = False
+                if not in_list or list_type != 'ol':
+                    if in_list:
+                        html_lines.append('</' + list_type + '>')
+                    html_lines.append('<ol>')
+                    in_list = True
+                    list_type = 'ol'
+                text = self._process_inline_markup(ordered_match.group(1))
+                html_lines.append(f'<li>{text}</li>')
+                continue
+            
+            # Table rows (simple handling)
+            if '|' in stripped:
+                if in_list:
+                    html_lines.append('</' + list_type + '>')
+                    in_list = False
+                cells = [cell.strip() for cell in stripped.split('|')]
+                # Skip separator row
+                if all(c.replace('-', '').replace(':', '').strip() == '' for c in cells):
+                    continue
+                if not in_table:
+                    html_lines.append('<table>')
+                    in_table = True
+                
+                tag = 'th' if html_lines and html_lines[-1].startswith('<tr>') else 'td'
+                
+                cell_html = ''.join(f'<{tag}>{self._process_inline_markup(c)}</{tag}>' for c in cells if c)
+                html_lines.append(f'<tr>{cell_html}</tr>')
+                continue
+            
+            # Close table before regular paragraph
+            if in_table:
+                html_lines.append('</table>')
+                in_table = False
+            
+            # Regular paragraph
+            if in_list:
+                html_lines.append('</' + list_type + '>')
+                in_list = False
+            text = self._process_inline_markup(stripped)
+            html_lines.append(f'<p>{text}</p>')
+        
+        # Close any open tags
+        if in_code_block:
+            html_lines.append('</code></pre>')
+        if in_list:
+            html_lines.append('</' + list_type + '>')
+        if in_table:
+            html_lines.append('</table>')
+        
+        return f'''<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+{css_styles}
+</head>
+<body id="top">
+{''.join(html_lines)}
+</body>
+</html>'''
+    
+    def _process_inline_markup(self, text: str) -> str:
+        """Process inline markdown markup (bold, italic, code, links)."""
+        # Escape HTML first
+        text = self._escape_html(text)
+        
+        # Inline code (must be before other processing to avoid conflicts)
+        text = re.sub(r'`([^`]+)`', r'<code>\1</code>', text)
+        
+        # Bold (before italic to avoid conflicts)
+        text = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', text)
+        text = re.sub(r'__([^_]+)__', r'<strong>\1</strong>', text)
+        
+        # Italic
+        text = re.sub(r'\*([^*]+)\*', r'<em>\1</em>', text)
+        text = re.sub(r'_([^_]+)_', r'<em>\1</em>', text)
+        
+        # Links [text](url) - these will be clickable
+        def replace_link(match):
+            link_text = match.group(1)
+            url = match.group(2)
+            # If it's an anchor link (starts with #), keep it as is
+            if url.startswith('#'):
+                return f'<a href="{url}">{link_text}</a>'
+            # External links - will open in system browser due to setOpenExternalLinks(True)
+            return f'<a href="{url}">{link_text}</a>'
+        
+        text = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', replace_link, text)
+        
+        return text
+    
+    def _escape_html(self, text: str) -> str:
+        """Escape HTML special characters."""
+        import html as html_module
+        return html_module.escape(text, quote=True)
+    
+    def _slugify(self, text: str) -> str:
+        """Convert text to a URL-friendly slug for anchor IDs."""
+        # Convert to lowercase
+        text = text.lower()
+        # Replace spaces with hyphens
+        text = text.replace(' ', '-')
+        # Remove special characters but keep letters, numbers, hyphens
+        text = re.sub(r'[^a-z0-9\-]', '', text)
+        # Remove multiple consecutive hyphens
+        text = re.sub(r'-+', '-', text)
+        # Strip leading/trailing hyphens
+        text = text.strip('-')
+        return text
+    
     def notify(self, claim_type: ClaimType, players: str, move: str) -> None:
         """Send a desktop notification depending on the OS."""
         # Check if notifications are enabled in controller settings

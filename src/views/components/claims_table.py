@@ -71,18 +71,19 @@ class ClaimsTable(QWidget):
     def keyPressEvent(self, event):
         """
         Handle keyboard events for the table.
-        Space bar toggles Ack status on selected row(s).
+        Space bar toggles Ack status on all selected rows.
         
         Args:
             event: The key event object
         """
         if event.key() == Qt.Key.Key_Space:
-            # Get currently selected rows
+            # Get currently selected rows (supports multi-selection)
             selected_rows = self.get_selected_rows()
             
             if selected_rows:
-                # Toggle Ack status for the first selected row
-                self.toggle_ack(selected_rows[0])
+                # Toggle Ack status for ALL selected rows
+                for row in selected_rows:
+                    self.toggle_ack(row)
                 return  # Event handled
         
         super().keyPressEvent(event)
@@ -157,10 +158,16 @@ class ClaimsTable(QWidget):
         # Skip adding to table if already cleared (was marked via Clear Resolved)
         if entry.cleared:
             return
-            
-        claim_type = entry.type.value
+        
+        # FILTER: Skip entries with "?" values (invalid/corrupted game data)
+        # This filters out entries where Board header is missing or Players are unknown
         board_number = entry.board_number
         players = entry.players
+        
+        if board_number == "?" or players == "? - ?":
+            return  # Skip invalid entries
+        
+        claim_type = entry.type.value
         move = entry.move
 
         # Store game_index for safe row removal
@@ -211,7 +218,7 @@ class ClaimsTable(QWidget):
 
     def show_context_menu(self, pos):
         """
-        Show context menu on right-click to toggle Ack status.
+        Show context menu on right-click to toggle Ack status for selected row(s).
         
         Args:
             pos: Mouse position in table coordinates
@@ -220,21 +227,37 @@ class ClaimsTable(QWidget):
         if not index.isValid():
             return
         
-        row = index.row()
+        # Get all selected rows (supports multi-selection with Shift/Ctrl)
+        selected_indexes = self.table.selectedIndexes()
+        
+        if not selected_indexes:
+            return
+        
+        # Extract unique row numbers from selected indexes
+        selected_rows = sorted(set(idx.row() for idx in selected_indexes))
         
         # Create simple context menu with only Add/Remove ✅ option
         context_menu = QMenu(self)
         
-        # Check current Ack status (Ack column is at position 6 - the last one)
-        ack_item = self.model.item(row, 6)
+        # Check Ack status of first selected row to determine menu text
+        ack_item = self.model.item(selected_rows[0], 6)
         has_ack = ack_item.text() == "✅"
         
-        if has_ack:
-            action = context_menu.addAction("Unacknowledge")
+        if len(selected_rows) > 1:
+            # Multi-selection: show count in menu text
+            if has_ack:
+                action = context_menu.addAction(f"Unacknowledge {len(selected_rows)} selected rows")
+            else:
+                action = context_menu.addAction(f"Acknowledge {len(selected_rows)} selected rows")
         else:
-            action = context_menu.addAction("Acknowledge")
+            # Single selection
+            if has_ack:
+                action = context_menu.addAction("Unacknowledge")
+            else:
+                action = context_menu.addAction("Acknowledge")
         
-        action.triggered.connect(lambda: self.toggle_ack(row))
+        # Connect action to toggle all selected rows
+        action.triggered.connect(lambda: [self.toggle_ack(row) for row in selected_rows])
         
         # Show menu at global position
         context_menu.exec(self.table.mapToGlobal(pos))

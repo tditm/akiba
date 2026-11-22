@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from math import ceil
 from chess.pgn import Game
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Any
 
 
 def get_players(game: Game) -> str:
@@ -50,6 +50,7 @@ class ClaimEntry:
     comment: str = ""          # NEW — PGN comment (e.g. "First counting move: X")
     game_id: str = ""
     cleared: bool = False       # NEW - if True, this claim was cleared via Clear Resolved button and should not reappear after restart
+    extra_data: Optional[Dict[str, Any]] = None  # NEW - additional data for specific claim types
 
 
 @dataclass
@@ -72,6 +73,43 @@ class ClaimsStore:
         self.claims.append(entry)
         if entry.game_id:
             self.game_ids.add(entry.game_id)
+    
+    def has_mismatched_result_for_game(self, game_id: str) -> bool:
+        """
+        Check if a MISMATCHED_RESULT claim already exists for this game.
+        
+        Used to prevent duplicate entries when restarting scan (EngineWorker doesn't
+        use the shown_reminders tracking like other checkers).
+        """
+        from src.models.events import ClaimType
+        for claim in self.claims:
+            if claim.game_id == game_id and claim.type == ClaimType.MISMATCHED_RESULT:
+                return True
+        return False
+    
+    def get_flag_fall_info_for_game(self, game_id: str) -> Optional[Dict[str, str]]:
+        """
+        Check if a FLAG_FALL_REMINDER claim exists for this game and return info.
+        
+        Returns:
+            Dict with 'flag_fall_player' and 'expected_result' if flag fall exists,
+            None otherwise.
+        """
+        from src.models.events import ClaimType
+        for claim in self.claims:
+            if claim.game_id == game_id and claim.type == ClaimType.FLAG_FALL_REMINDER:
+                # Extract info from extra_data or comment
+                if hasattr(claim, 'extra_data') and claim.extra_data:
+                    return {
+                        'flag_fall_player': claim.extra_data.get('flag_fall_player'),
+                        'expected_result': claim.extra_data.get('expected_result'),
+                    }
+                # Fallback: parse from comment
+                elif "White ran out of time" in claim.comment:
+                    return {'flag_fall_player': 'White', 'expected_result': '0-1'}
+                elif "Black ran out of time" in claim.comment:
+                    return {'flag_fall_player': 'Black', 'expected_result': '1-0'}
+        return None
     
     def get_claim_by_row(self, row_index: int) -> Optional[ClaimEntry]:
         """Get claim by its row index in the table."""

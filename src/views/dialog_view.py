@@ -43,7 +43,7 @@ class AddSourceDialog(QDialog):
     def set_gui(self) -> None:
         """Initialize all GUI components for the dialog."""
 
-        # Bottom button box (Apply + OK)
+        # Bottom button box (Apply + Filters + OK)
         self.bottomBox = BottomBox(self.controller)
 
         # Button for adding new source rows
@@ -307,10 +307,11 @@ class BottomBox(QWidget):
     """
     Bottom section of the dialog containing:
     - Apply button
+    - Filters button
     - OK button
     """
 
-    __slots__ = ['controller', 'ok_button']
+    __slots__ = ['controller', 'filters_button', 'ok_button']
 
     def __init__(self, controller) -> None:
         super().__init__()
@@ -318,12 +319,15 @@ class BottomBox(QWidget):
 
         # Buttons
         apply_button = QPushButton("Apply")
+        self.filters_button = QPushButton("Filters")
         self.ok_button = QPushButton("OK")
 
         apply_button.setObjectName("apply")
+        self.filters_button.setObjectName("filters")
         self.ok_button.setObjectName("ok")
 
         apply_button.clicked.connect(self.controller.on_apply_button_clicked)
+        self.filters_button.clicked.connect(self.controller.on_filters_button_clicked)
         self.ok_button.clicked.connect(self.controller.on_ok_button_clicked)
 
         # OK button is disabled until validation succeeds
@@ -333,6 +337,7 @@ class BottomBox(QWidget):
         layout = QHBoxLayout()
         layout.setSpacing(30)
         layout.addWidget(apply_button)
+        layout.addWidget(self.filters_button)
         layout.addWidget(self.ok_button)
 
         self.setLayout(layout)
